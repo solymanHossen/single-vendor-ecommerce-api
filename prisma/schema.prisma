@@ -14,7 +14,12 @@ model User {
   avatarUrl           String?              @map("avatar_url")
   password            String?
   role                Role                 @default(USER)
+  // ADMIN accounts act through a staff role's permissions. SUPER_ADMIN has
+  // every permission; USER has none — both ignore this field.
+  staffRoleId         Int?                 @map("staff_role_id")
+  staffRole           StaffRole?           @relation(fields: [staffRoleId], references: [id], onDelete: SetNull)
   isActive            Boolean              @default(true)
+  lastLoginAt         DateTime?            @map("last_login_at")
   googleId            String?              @unique @map("google_id")
   failedLoginAttempts Int                  @default(0) @map("failed_login_attempts")
   lockedUntil         DateTime?            @map("locked_until")
@@ -27,12 +32,54 @@ model User {
   wishlists           Wishlist[]
   orders              Order[]
   reviews             Review[]
+  reviewVotes         ReviewVote[]
   reviewReplies       ReviewReply[]
   returnRequests      ReturnRequest[]
-  tickets             Ticket[]
+  tickets             Ticket[]             @relation("TicketCustomer")
+  assignedTickets     Ticket[]             @relation("TicketAssignee")
   ticketMessages      TicketMessage[]
+  auditLogs           AuditLog[]
+  stockMovements      StockMovement[]
+  stockAlerts         StockAlert[]
 
+  @@index([staffRoleId])
   @@map("users")
+}
+
+/// A named bundle of permissions (e.g. "Order manager") given to ADMIN
+/// accounts. Permission keys live in src/access/permissions.ts.
+model StaffRole {
+  id          Int      @id @default(autoincrement())
+  name        String   @unique
+  description String   @default("")
+  permissions String[]
+  users       User[]
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("staff_roles")
+}
+
+/// Append-only record of security-relevant actions (access changes,
+/// account status, sessions, settings). Never updated or deleted by the app.
+model AuditLog {
+  id         Int      @id @default(autoincrement())
+  actorId    Int?     @map("actor_id")
+  // Kept when the actor's account is removed, so history stays readable.
+  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  actorEmail String?  @map("actor_email")
+  action     String
+  targetType String   @map("target_type")
+  targetId   String?  @map("target_id")
+  summary    String
+  metadata   Json?
+  ipAddress  String?  @map("ip_address")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([actorId])
+  @@index([targetType, targetId])
+  @@map("audit_logs")
 }
 
 model RefreshToken {
@@ -66,18 +113,22 @@ model PasswordResetToken {
 }
 
 model Address {
-  id           Int      @id @default(autoincrement())
-  userId       Int      @map("user_id")
-  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  addressLine1 String   @map("address_line1")
-  addressLine2 String?  @map("address_line2")
-  city         String
-  state        String
-  postalCode   String   @map("postal_code")
-  country      String
-  isDefault    Boolean  @default(false) @map("is_default")
-  createdAt    DateTime @default(now()) @map("created_at")
-  updatedAt    DateTime @updatedAt @map("updated_at")
+  id            Int      @id @default(autoincrement())
+  userId        Int      @map("user_id")
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Who receives the parcel and the number the courier calls — cash on
+  // delivery in Bangladesh doesn't work without a reachable phone.
+  recipientName String?  @map("recipient_name")
+  phone         String?
+  addressLine1  String   @map("address_line1")
+  addressLine2  String?  @map("address_line2")
+  city          String
+  state         String
+  postalCode    String   @map("postal_code")
+  country       String
+  isDefault     Boolean  @default(false) @map("is_default")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
 
   @@index([userId])
   @@map("addresses")
@@ -97,12 +148,79 @@ model Wishlist {
   @@map("wishlists")
 }
 
+/// Singleton (id = 1) holding every store-wide setting. Edited by
+/// SUPER_ADMIN in the admin console; read publicly (cached) by the storefront.
 model AppSetting {
   id                Int     @id @default(1)
+  // ── Customer accounts ──
   allowRegistration Boolean @default(true) @map("allow_registration")
   enableGoogleLogin Boolean @default(true) @map("enable_google_login")
 
+  // ── Branding ──
+  storeName  String  @default("AURA") @map("store_name")
+  tagline    String  @default("Next-gen tech & streetwear") @map("tagline")
+  logoUrl    String? @map("logo_url")
+  faviconUrl String? @map("favicon_url")
+
+  // ── Contact ──
+  supportEmail   String? @map("support_email")
+  supportPhone   String? @map("support_phone")
+  whatsappNumber String? @map("whatsapp_number")
+  storeAddress   String? @map("store_address")
+  businessHours  String? @map("business_hours")
+
+  // ── Social ──
+  facebookUrl  String? @map("facebook_url")
+  instagramUrl String? @map("instagram_url")
+  youtubeUrl   String? @map("youtube_url")
+  tiktokUrl    String? @map("tiktok_url")
+
+  // ── Shipping (whole BDT) ──
+  shippingFeeInsideDhaka  Int @default(60) @map("shipping_fee_inside_dhaka")
+  shippingFeeOutsideDhaka Int @default(120) @map("shipping_fee_outside_dhaka")
+  freeShippingThreshold   Int @default(10000) @map("free_shipping_threshold")
+
+  // ── Inventory ──
+  /// "Low stock" at or below this many units (products can override).
+  lowStockThreshold Int @default(5) @map("low_stock_threshold")
+
+  // ── Announcement bar ──
+  announcementEnabled   Boolean @default(true) @map("announcement_enabled")
+  announcementMessage   String  @default("100% authentic products · Cash on delivery nationwide · 7-day easy returns") @map("announcement_message")
+  // When a coupon campaign is running, feature it instead of the message.
+  announcementPromotion Boolean @default(true) @map("announcement_promotion")
+
+  // ── SEO ──
+  metaTitle       String? @map("meta_title")
+  metaDescription String? @map("meta_description")
+
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
   @@map("app_settings")
+}
+
+enum HeroBannerPlacement {
+  MAIN
+  SIDE
+}
+
+model HeroBanner {
+  id        Int                 @id @default(autoincrement())
+  placement HeroBannerPlacement
+  title     String
+  href      String
+  // Rendered URL (backend's own /storage/stream/... link) and the storage
+  // object key behind it — the key is kept so a replace/delete can clean up
+  // the old file via StorageService.remove() instead of orphaning it.
+  imageUrl  String              @map("image_url")
+  imageKey  String              @map("image_key")
+  sortOrder Int                 @default(0) @map("sort_order")
+  isActive  Boolean             @default(true) @map("is_active")
+  createdAt DateTime            @default(now()) @map("created_at")
+  updatedAt DateTime            @updatedAt @map("updated_at")
+
+  @@index([placement, isActive, sortOrder])
+  @@map("hero_banners")
 }
 
 enum Role {
@@ -112,44 +230,50 @@ enum Role {
 }
 
 model Category {
-  id        Int        @id @default(autoincrement())
+  id        Int                @id @default(autoincrement())
   name      String
-  slug      String     @unique
-  parentId  Int?       @map("parent_id")
-  parent    Category?  @relation("CategoryHierarchy", fields: [parentId], references: [id])
-  children  Category[] @relation("CategoryHierarchy")
-  iconUrl   String?    @map("icon_url")
-  metaTitle String?    @map("meta_title")
-  metaDesc  String?    @map("meta_desc")
+  slug      String             @unique
+  parentId  Int?               @map("parent_id")
+  parent    Category?          @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  children  Category[]         @relation("CategoryHierarchy")
+  iconUrl   String?            @map("icon_url")
+  metaTitle String?            @map("meta_title")
+  metaDesc  String?            @map("meta_desc")
   products  Product[]
-  createdAt DateTime   @default(now()) @map("created_at")
-  updatedAt DateTime   @updatedAt @map("updated_at")
+  createdAt DateTime           @default(now()) @map("created_at")
+  updatedAt DateTime           @updatedAt @map("updated_at")
+  campaigns CampaignCategory[]
 
   @@index([parentId])
   @@map("categories")
 }
 
 model Product {
-  id            Int              @id @default(autoincrement())
-  categoryId    Int              @map("category_id")
-  category      Category         @relation(fields: [categoryId], references: [id])
-  name          String
-  slug          String           @unique
-  description   String           @db.Text
-  basePrice     Decimal          @map("base_price") @db.Decimal(12, 2)
-  discountPrice Decimal?         @map("discount_price") @db.Decimal(12, 2)
-  sku           String           @unique
-  stockQuantity Int              @default(0) @map("stock_quantity")
-  isPublished   Boolean          @default(false) @map("is_published")
-  metaTitle     String?          @map("meta_title")
-  metaDesc      String?          @map("meta_desc")
-  images        ProductImage[]
-  variants      ProductVariant[]
-  wishlists     Wishlist[]
-  orderItems    OrderItem[]
-  reviews       Review[]
-  createdAt     DateTime         @default(now()) @map("created_at")
-  updatedAt     DateTime         @updatedAt @map("updated_at")
+  id                Int               @id @default(autoincrement())
+  categoryId        Int               @map("category_id")
+  category          Category          @relation(fields: [categoryId], references: [id])
+  name              String
+  slug              String            @unique
+  description       String            @db.Text
+  basePrice         Decimal           @map("base_price") @db.Decimal(12, 2)
+  discountPrice     Decimal?          @map("discount_price") @db.Decimal(12, 2)
+  sku               String            @unique
+  stockQuantity     Int               @default(0) @map("stock_quantity")
+  /// Overrides the store's low-stock threshold for this product (and its variants).
+  lowStockThreshold Int?              @map("low_stock_threshold")
+  isPublished       Boolean           @default(false) @map("is_published")
+  metaTitle         String?           @map("meta_title")
+  metaDesc          String?           @map("meta_desc")
+  images            ProductImage[]
+  variants          ProductVariant[]
+  wishlists         Wishlist[]
+  orderItems        OrderItem[]
+  reviews           Review[]
+  campaigns         CampaignProduct[]
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
+  stockMovements    StockMovement[]
+  stockAlerts       StockAlert[]
 
   @@index([categoryId])
   @@map("products")
@@ -193,17 +317,19 @@ model AttributeOption {
 }
 
 model ProductVariant {
-  id            Int             @id @default(autoincrement())
-  productId     Int             @map("product_id")
-  product       Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
-  sku           String          @unique
-  price         Decimal         @db.Decimal(12, 2)
-  stockQuantity Int             @default(0) @map("stock_quantity")
-  imageUrl      String?         @map("image_url")
-  options       VariantOption[]
-  orderItems    OrderItem[]
-  createdAt     DateTime        @default(now()) @map("created_at")
-  updatedAt     DateTime        @updatedAt @map("updated_at")
+  id             Int             @id @default(autoincrement())
+  productId      Int             @map("product_id")
+  product        Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  sku            String          @unique
+  price          Decimal         @db.Decimal(12, 2)
+  stockQuantity  Int             @default(0) @map("stock_quantity")
+  imageUrl       String?         @map("image_url")
+  options        VariantOption[]
+  orderItems     OrderItem[]
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+  stockMovements StockMovement[]
+  stockAlerts    StockAlert[]
 
   @@index([productId])
   @@map("product_variants")
@@ -243,46 +369,60 @@ enum PaymentStatus {
 }
 
 model Order {
-  id              Int            @id @default(autoincrement())
-  userId          Int?           @map("user_id")
+  id              Int             @id @default(autoincrement())
+  userId          Int?            @map("user_id")
   // Orders are financial/legal records that must outlive the account that
   // placed them — unlike every other User relation above (which cascades),
   // deleting a user un-links their past orders instead of destroying them.
-  user            User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
-  status          OrderStatus    @default(PENDING)
-  paymentStatus   PaymentStatus  @default(UNPAID) @map("payment_status")
-  totalAmount     Decimal        @map("total_amount") @db.Decimal(12, 2)
-  discountAmount  Decimal        @default(0) @map("discount_amount") @db.Decimal(12, 2)
-  shippingFee     Decimal        @default(0) @map("shipping_fee") @db.Decimal(12, 2)
+  user            User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
+  status          OrderStatus     @default(PENDING)
+  paymentStatus   PaymentStatus   @default(UNPAID) @map("payment_status")
+  totalAmount     Decimal         @map("total_amount") @db.Decimal(12, 2)
+  discountAmount  Decimal         @default(0) @map("discount_amount") @db.Decimal(12, 2)
+  shippingFee     Decimal         @default(0) @map("shipping_fee") @db.Decimal(12, 2)
   // Frozen copy of the Address used at checkout — never a live FK, so
   // editing/deleting the source Address later can't rewrite history.
-  shippingAddress Json           @map("shipping_address")
+  shippingAddress Json            @map("shipping_address")
+  // Code as typed at checkout (upper-cased); kept even if the coupon is
+  // later deleted, so the discount on the invoice stays explainable.
+  couponCode      String?         @map("coupon_code")
+  // Live link for usage accounting (rename-safe); SetNull keeps the order.
+  /// Set once a return has been restocked or written off — never twice.
+  stockRestoredAt DateTime?       @map("stock_restored_at")
+  couponId        Int?            @map("coupon_id")
+  coupon          Coupon?         @relation(fields: [couponId], references: [id], onDelete: SetNull)
+  note            String?         @db.VarChar(500)
   items           OrderItem[]
   payment         Payment?
   reviews         Review[]
   returnRequest   ReturnRequest?
   tickets         Ticket[]
-  createdAt       DateTime       @default(now()) @map("created_at")
-  updatedAt       DateTime       @updatedAt @map("updated_at")
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+  stockMovements  StockMovement[]
 
   @@index([userId])
   @@index([status])
+  @@index([couponId, userId])
   @@map("orders")
 }
 
 model OrderItem {
-  id        Int             @id @default(autoincrement())
-  orderId   Int             @map("order_id")
-  order     Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  productId Int             @map("product_id")
-  product   Product         @relation(fields: [productId], references: [id])
-  variantId Int?            @map("variant_id")
+  id         Int             @id @default(autoincrement())
+  orderId    Int             @map("order_id")
+  order      Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId  Int             @map("product_id")
+  product    Product         @relation(fields: [productId], references: [id])
+  variantId  Int?            @map("variant_id")
   // Historical reference only: unlike VariantOption→AttributeOption (restrict),
   // a discontinued variant should not block its own deletion nor the order's
   // integrity — the frozen unitPrice below already preserves what was paid.
-  variant   ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
-  quantity  Int
-  unitPrice Decimal         @map("unit_price") @db.Decimal(12, 2)
+  variant    ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  /// The sale campaign that priced this line, for campaign reporting.
+  campaignId Int?            @map("campaign_id")
+  campaign   Campaign?       @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  quantity   Int
+  unitPrice  Decimal         @map("unit_price") @db.Decimal(12, 2)
 
   @@index([orderId])
   @@index([productId])
@@ -293,6 +433,8 @@ model OrderItem {
 enum DiscountType {
   PERCENTAGE
   FIXED_AMOUNT
+  // Waives the delivery fee; discountValue is unused (stored as 0).
+  FREE_SHIPPING
 }
 
 model Coupon {
@@ -303,13 +445,19 @@ model Coupon {
   minOrderAmount    Decimal?     @map("min_order_amount") @db.Decimal(12, 2)
   maxDiscountAmount Decimal?     @map("max_discount_amount") @db.Decimal(12, 2)
   usageLimit        Int?         @map("usage_limit")
+  // Uses allowed per customer (non-cancelled orders); null = unlimited.
+  perCustomerLimit  Int?         @map("per_customer_limit")
   usedCount         Int          @default(0) @map("used_count")
+  // Internal note for staff, never shown to shoppers.
+  description       String?      @db.VarChar(200)
   validFrom         DateTime     @map("valid_from")
   validUntil        DateTime     @map("valid_until")
   isActive          Boolean      @default(true) @map("is_active")
   createdAt         DateTime     @default(now()) @map("created_at")
   updatedAt         DateTime     @updatedAt @map("updated_at")
+  orders            Order[]
 
+  @@index([isActive, validUntil])
   @@map("coupons")
 }
 
@@ -339,37 +487,60 @@ model Payment {
 }
 
 model Review {
-  id         Int           @id @default(autoincrement())
-  userId     Int           @map("user_id")
+  id           Int           @id @default(autoincrement())
+  userId       Int           @map("user_id")
   // Required, like Ticket.user below — the app's real account-removal
   // mechanism is User.deletedAt (soft delete), so leaving this at the
   // restrict-by-default posture (no onDelete override) never bites in
   // practice, and a review authored by a specific customer only makes
   // sense with that customer identified.
-  user       User          @relation(fields: [userId], references: [id])
-  productId  Int           @map("product_id")
+  user         User          @relation(fields: [userId], references: [id])
+  productId    Int           @map("product_id")
   // Cascades: a review is fundamentally about the product it reviews and
   // has no purpose once that product is gone (mirrors ProductImage/Wishlist).
-  product    Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
-  orderId    Int?          @map("order_id")
+  product      Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  orderId      Int?          @map("order_id")
   // Optional "verified purchase" reference — unlinked (not deleted) if the
   // order is ever removed, since the review's content still stands on its own.
-  order      Order?        @relation(fields: [orderId], references: [id], onDelete: SetNull)
-  rating     Int
-  comment    String?       @db.Text
-  isApproved Boolean       @default(false) @map("is_approved")
-  images     ReviewImage[]
-  reply      ReviewReply?
-  createdAt  DateTime      @default(now()) @map("created_at")
-  updatedAt  DateTime      @updatedAt @map("updated_at")
+  order        Order?        @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  rating       Int
+  title        String?       @db.VarChar(120)
+  comment      String?       @db.Text
+  /// What they bought, frozen at review time (e.g. "Colour: Black · 128 GB").
+  variantLabel String?       @map("variant_label")
+  /// Published on the product page. Verified reviews publish straight away.
+  isApproved   Boolean       @default(false) @map("is_approved")
+  /// Set when a moderator hides it (not approved + hiddenAt = hidden; no hiddenAt = pending).
+  hiddenAt     DateTime?     @map("hidden_at")
+  helpfulCount Int           @default(0) @map("helpful_count")
+  /// Set when the author edits (votes and moderation touch updatedAt too).
+  editedAt     DateTime?     @map("edited_at")
+  images       ReviewImage[]
+  votes        ReviewVote[]
+  reply        ReviewReply?
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
 
   // One review per customer per product — resubmission is rejected (409)
   // rather than silently allowing unlimited duplicate reviews.
   @@unique([userId, productId])
   @@index([userId])
-  @@index([productId])
+  @@index([productId, isApproved, createdAt])
   @@index([orderId])
   @@map("reviews")
+}
+
+/// "Was this helpful?" — one vote per shopper per review.
+model ReviewVote {
+  userId    Int      @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reviewId  Int      @map("review_id")
+  review    Review   @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@id([userId, reviewId])
+  @@index([reviewId])
+  @@map("review_votes")
 }
 
 model ReviewImage {
@@ -421,10 +592,33 @@ model ReturnRequest {
   @@map("return_requests")
 }
 
+/// OPEN → staff should look; IN_PROGRESS → staff working on it;
+/// WAITING → staff replied, waiting on the customer; RESOLVED → answered,
+/// reopens if the customer replies; CLOSED → final (auto after 7 days resolved).
 enum TicketStatus {
   OPEN
   IN_PROGRESS
+  WAITING
+  RESOLVED
   CLOSED
+}
+
+enum TicketCategory {
+  ORDER
+  DELIVERY
+  PAYMENT
+  RETURN
+  PRODUCT
+  ACCOUNT
+  OTHER
+}
+
+/// REPLY = a public message; NOTE = staff-only; EVENT = timeline entry
+/// (status/priority/assignment changes) written by the system.
+enum TicketMessageKind {
+  REPLY
+  NOTE
+  EVENT
 }
 
 enum TicketPriority {
@@ -434,37 +628,187 @@ enum TicketPriority {
 }
 
 model Ticket {
-  id        Int             @id @default(autoincrement())
-  userId    Int             @map("user_id")
-  user      User            @relation(fields: [userId], references: [id])
-  orderId   Int?            @map("order_id")
-  order     Order?          @relation(fields: [orderId], references: [id], onDelete: SetNull)
-  subject   String
-  status    TicketStatus    @default(OPEN)
-  priority  TicketPriority  @default(MEDIUM)
-  messages  TicketMessage[]
-  createdAt DateTime        @default(now()) @map("created_at")
-  updatedAt DateTime        @updatedAt @map("updated_at")
+  id               Int             @id @default(autoincrement())
+  userId           Int             @map("user_id")
+  user             User            @relation("TicketCustomer", fields: [userId], references: [id])
+  orderId          Int?            @map("order_id")
+  order            Order?          @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  subject          String
+  category         TicketCategory  @default(OTHER)
+  status           TicketStatus    @default(OPEN)
+  priority         TicketPriority  @default(MEDIUM)
+  assigneeId       Int?            @map("assignee_id")
+  assignee         User?           @relation("TicketAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  /// The customer spoke last and the ticket isn't resolved — the support queue.
+  awaitingStaff    Boolean         @default(true) @map("awaiting_staff")
+  lastMessageAt    DateTime        @default(now()) @map("last_message_at")
+  lastStaffReplyAt DateTime?       @map("last_staff_reply_at")
+  firstResponseAt  DateTime?       @map("first_response_at")
+  resolvedAt       DateTime?       @map("resolved_at")
+  /// When the customer last opened the thread — drives their "new reply" badge.
+  customerReadAt   DateTime?       @map("customer_read_at")
+  /// Customer feedback once resolved: true = helpful, false = not.
+  satisfied        Boolean?
+  messages         TicketMessage[]
+  createdAt        DateTime        @default(now()) @map("created_at")
+  updatedAt        DateTime        @updatedAt @map("updated_at")
 
-  @@index([userId])
+  @@index([userId, lastMessageAt])
   @@index([orderId])
-  @@index([status])
+  @@index([status, lastMessageAt])
+  @@index([awaitingStaff, lastMessageAt])
+  @@index([assigneeId])
   @@map("tickets")
 }
 
 model TicketMessage {
-  id        Int      @id @default(autoincrement())
-  ticketId  Int      @map("ticket_id")
+  id          Int               @id @default(autoincrement())
+  ticketId    Int               @map("ticket_id")
   // Cascades: a message has no independent existence outside its ticket's thread.
-  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
-  senderId  Int      @map("sender_id")
-  // Either the ticket's own owner (continuing the conversation) or a staff
-  // member (replying) — this app has no separate "system" sender concept.
-  sender    User     @relation(fields: [senderId], references: [id])
-  message   String   @db.Text
-  createdAt DateTime @default(now()) @map("created_at")
+  ticket      Ticket            @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  // The ticket's owner, a staff member, or null for system events
+  // (e.g. "closed automatically after 7 days").
+  senderId    Int?              @map("sender_id")
+  sender      User?             @relation(fields: [senderId], references: [id], onDelete: SetNull)
+  kind        TicketMessageKind @default(REPLY)
+  /// Hidden from the customer: staff notes and internal timeline events.
+  isInternal  Boolean           @default(false) @map("is_internal")
+  message     String            @db.Text
+  /// Image URLs uploaded to the "tickets" storage folder.
+  attachments String[]          @default([])
+  createdAt   DateTime          @default(now()) @map("created_at")
 
   @@index([ticketId])
   @@index([senderId])
   @@map("ticket_messages")
+}
+
+/// A time-limited sale (e.g. "Eid Mega Sale"): a discount on chosen products
+/// and/or whole categories, with its own landing page and countdown.
+/// Status is derived — draft (isActive false), scheduled, live or ended.
+model Campaign {
+  id                Int                @id @default(autoincrement())
+  name              String             @db.VarChar(80)
+  slug              String             @unique @db.VarChar(80)
+  tagline           String?            @db.VarChar(160)
+  description       String?            @db.Text
+  /// PERCENTAGE or FIXED_AMOUNT (per unit). FREE_SHIPPING isn't used here.
+  discountType      DiscountType       @map("discount_type")
+  discountValue     Decimal            @map("discount_value") @db.Decimal(12, 2)
+  /// Per-unit cap for a percentage discount.
+  maxDiscountAmount Decimal?           @map("max_discount_amount") @db.Decimal(12, 2)
+  startsAt          DateTime           @map("starts_at")
+  endsAt            DateTime           @map("ends_at")
+  /// Published. A draft never prices anything or shows publicly.
+  isActive          Boolean            @default(false) @map("is_active")
+  /// Promoted on the homepage while live.
+  isFeatured        Boolean            @default(false) @map("is_featured")
+  bannerUrl         String?            @map("banner_url")
+  /// Hex colour for the landing page hero, e.g. "#0f766e".
+  accentColor       String?            @map("accent_color") @db.VarChar(7)
+  products          CampaignProduct[]
+  categories        CampaignCategory[]
+  orderItems        OrderItem[]
+  createdAt         DateTime           @default(now()) @map("created_at")
+  updatedAt         DateTime           @updatedAt @map("updated_at")
+
+  @@index([isActive, startsAt, endsAt])
+  @@map("campaigns")
+}
+
+model CampaignProduct {
+  campaignId Int      @map("campaign_id")
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  productId  Int      @map("product_id")
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([campaignId, productId])
+  @@index([productId])
+  @@map("campaign_products")
+}
+
+/// Every product in the category (and its sub-categories) joins the sale.
+model CampaignCategory {
+  campaignId Int      @map("campaign_id")
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  categoryId Int      @map("category_id")
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([campaignId, categoryId])
+  @@index([categoryId])
+  @@map("campaign_categories")
+}
+
+/// Why a stock count changed. Negative quantities take units away.
+enum StockMovementType {
+  INITIAL
+  SALE
+  ORDER_CANCELLED
+  RETURN_RESTOCKED
+  RETURN_WRITTEN_OFF
+  RECEIVED
+  DAMAGED
+  LOST
+  CORRECTION
+  RECOUNT
+  IMPORT
+}
+
+/// The stock ledger: every change to a product's or variant's count, with
+/// who, why and the resulting balance. Written in the same transaction as
+/// the change itself, so the ledger and the counts can never disagree.
+model StockMovement {
+  id           Int               @id @default(autoincrement())
+  productId    Int               @map("product_id")
+  product      Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variantId    Int?              @map("variant_id")
+  variant      ProductVariant?   @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  type         StockMovementType
+  /// Signed change in units (−2 = two units out).
+  quantity     Int
+  balanceAfter Int               @map("balance_after")
+  note         String?           @db.VarChar(300)
+  orderId      Int?              @map("order_id")
+  order        Order?            @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  actorId      Int?              @map("actor_id")
+  actor        User?             @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  createdAt    DateTime          @default(now()) @map("created_at")
+
+  @@index([productId, createdAt])
+  @@index([variantId, createdAt])
+  @@index([type, createdAt])
+  @@index([createdAt])
+  @@map("stock_movements")
+}
+
+/// "Email me when it's back" — sent once, when the item is in stock again.
+model StockAlert {
+  id         Int             @id @default(autoincrement())
+  email      String          @db.VarChar(254)
+  userId     Int?            @map("user_id")
+  user       User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
+  productId  Int             @map("product_id")
+  product    Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variantId  Int?            @map("variant_id")
+  variant    ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  /// "<productId>:<variantId or 0>" — unique per shopper (NULLs aren't unique in Postgres).
+  unitKey    String          @map("unit_key") @db.VarChar(40)
+  notifiedAt DateTime?       @map("notified_at")
+  createdAt  DateTime        @default(now()) @map("created_at")
+
+  @@unique([email, unitKey])
+  @@index([notifiedAt, productId])
+  @@map("stock_alerts")
+}
+
+model Page {
+  id        Int      @id @default(autoincrement())
+  slug      String   @unique
+  title     String
+  content   String   @db.Text
+  isVisible Boolean  @default(true) @map("is_visible")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("pages")
 }

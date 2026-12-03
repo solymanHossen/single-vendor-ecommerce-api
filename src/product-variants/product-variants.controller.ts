@@ -18,10 +18,10 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { Role } from '@prisma/client';
 import { z } from 'zod';
 import { Public } from '../auth/decorators/public.decorator';
-import { Roles } from '../auth/decorators/roles.decorator';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import type { AuthUser } from '../auth/interfaces/auth.interfaces';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
 import { ProductVariantsService } from './product-variants.service';
 import {
@@ -33,6 +33,7 @@ import {
   type UpdateProductVariantDto,
 } from './dto/update-product-variant.dto';
 import { ProductVariantEntity } from './entities/product-variant.entity';
+import { RequirePermissions } from '../access/require-permissions.decorator';
 
 type ApiBodySchema = Extract<Parameters<typeof ApiBody>[0], { schema: unknown }>['schema'];
 
@@ -57,7 +58,7 @@ export class ProductVariantsController {
   @Post('products/:productId/variants')
   @HttpCode(HttpStatus.CREATED)
   @ApiBearerAuth()
-  @Roles(Role.ADMIN, Role.SUPER_ADMIN)
+  @RequirePermissions('catalog.manage')
   @ApiOperation({ summary: 'Create a new variant for a product' })
   @ApiParam({ name: 'productId', type: Number })
   @ApiBody({ schema: z.toJSONSchema(CreateProductVariantSchema) as unknown as ApiBodySchema })
@@ -69,10 +70,11 @@ export class ProductVariantsController {
     description: 'productId or an attributeOptionId references a record that does not exist',
   })
   async create(
+    @CurrentUser() actor: AuthUser,
     @Param('productId', ParseIntPipe) productId: number,
     @Body(new ZodValidationPipe(CreateProductVariantSchema)) dto: CreateProductVariantDto,
   ): Promise<{ message: string; data: ProductVariantEntity }> {
-    const variant = await this.productVariantsService.create(productId, dto);
+    const variant = await this.productVariantsService.create(productId, dto, actor.id);
     return { message: 'Product variant created successfully', data: variant };
   }
 
@@ -91,7 +93,7 @@ export class ProductVariantsController {
 
   @Patch('product-variants/:id')
   @ApiBearerAuth()
-  @Roles(Role.ADMIN, Role.SUPER_ADMIN)
+  @RequirePermissions('catalog.manage')
   @ApiOperation({ summary: 'Update an existing product variant' })
   @ApiParam({ name: 'id', type: Number })
   @ApiBody({ schema: z.toJSONSchema(UpdateProductVariantSchema) as unknown as ApiBodySchema })
@@ -104,17 +106,18 @@ export class ProductVariantsController {
     description: 'An attributeOptionId references a record that does not exist',
   })
   async update(
+    @CurrentUser() actor: AuthUser,
     @Param('id', ParseIntPipe) id: number,
     @Body(new ZodValidationPipe(UpdateProductVariantSchema)) dto: UpdateProductVariantDto,
   ): Promise<{ message: string; data: ProductVariantEntity }> {
-    const variant = await this.productVariantsService.update(id, dto);
+    const variant = await this.productVariantsService.update(id, dto, actor.id);
     return { message: 'Product variant updated successfully', data: variant };
   }
 
   @Delete('product-variants/:id')
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
-  @Roles(Role.ADMIN, Role.SUPER_ADMIN)
+  @RequirePermissions('catalog.manage')
   @ApiOperation({ summary: 'Delete a product variant' })
   @ApiParam({ name: 'id', type: Number })
   @ApiResponse({ status: HttpStatus.OK, description: 'Product variant deleted successfully' })

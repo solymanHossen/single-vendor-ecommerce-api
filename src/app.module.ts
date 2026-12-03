@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { PagesModule } from './pages/pages.module';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule, type ThrottlerModuleOptions } from '@nestjs/throttler';
 import { ThrottlerStorageRedisService } from '@nest-lab/throttler-storage-redis';
@@ -8,6 +9,7 @@ import { HealthModule } from './health/health.module';
 import { AuthModule } from './auth/auth.module';
 import { StorageModule } from './storage/storage.module';
 import { SettingsModule } from './settings/settings.module';
+import { HeroBannersModule } from './hero-banners/hero-banners.module';
 import { CategoriesModule } from './categories/categories.module';
 import { ProductsModule } from './products/products.module';
 import { AttributesModule } from './attributes/attributes.module';
@@ -18,15 +20,26 @@ import { CartsModule } from './carts/carts.module';
 import { WishlistModule } from './wishlist/wishlist.module';
 import { OrdersModule } from './orders/orders.module';
 import { CouponsModule } from './coupons/coupons.module';
+import { CampaignPricingModule } from './campaigns/campaign-pricing.module';
+import { CampaignsModule } from './campaigns/campaigns.module';
+import { StockLedgerModule } from './inventory/stock-ledger.module';
+import { InventoryModule } from './inventory/inventory.module';
 import { PaymentsModule } from './payments/payments.module';
 import { ReviewsModule } from './reviews/reviews.module';
 import { ReturnsModule } from './returns/returns.module';
 import { TicketsModule } from './tickets/tickets.module';
+import { StorefrontModule } from './storefront/storefront.module';
+import { AnalyticsModule } from './analytics/analytics.module';
 import { MailModule } from './mail/mail.module';
 import { AppIdentityModule } from './common/config/app-identity.module';
 import { validateEnv } from './common/config/env.validation';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
 import { RolesGuard } from './auth/guards/roles.guard';
+import { PermissionsGuard } from './access/permissions.guard';
+import { AuditModule } from './audit/audit.module';
+import { ScheduleModule } from '@nestjs/schedule';
+import { StaffRolesModule } from './staff-roles/staff-roles.module';
+import { AdminUsersModule } from './admin-users/admin-users.module';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { PrismaClientExceptionFilter } from './common/filters/prisma-exception.filter';
 import { TransformInterceptor } from './common/interceptors/transform.interceptor';
@@ -67,14 +80,21 @@ import {
     // same shared counters, instead of each instance tracking its own.
     ThrottlerModule.forRootAsync({
       imports: [RedisModule],
-      inject: [RedisService],
-      useFactory: (redisService: RedisService): ThrottlerModuleOptions => ({
+      inject: [RedisService, ConfigService],
+      useFactory: (
+        redisService: RedisService,
+        configService: ConfigService,
+      ): ThrottlerModuleOptions => ({
         throttlers: [
           { name: GLOBAL_THROTTLE_KEY, ttl: 600_000, limit: 100 },
           { name: AUTH_THROTTLE_KEY, ttl: 900_000, limit: 10 },
           { name: CHECKOUT_THROTTLE_KEY, ttl: 60_000, limit: 20 },
         ],
         storage: new ThrottlerStorageRedisService(redisService.client),
+        // Rate limiting is only meaningful behind a real network path (prod/staging).
+        // In development/test it just gets in the way (hot-reload loops, Postman spam,
+        // e2e test suites), so every tier is skipped outside 'production'.
+        skipIf: () => configService.get<string>('NODE_ENV') !== 'production',
       }),
     }),
 
@@ -87,6 +107,7 @@ import {
     AuthModule,
     StorageModule,
     SettingsModule,
+    HeroBannersModule,
     CategoriesModule,
     ProductsModule,
     AttributesModule,
@@ -97,10 +118,21 @@ import {
     WishlistModule,
     OrdersModule,
     CouponsModule,
+    CampaignPricingModule,
+    CampaignsModule,
+    StockLedgerModule,
+    InventoryModule,
     PaymentsModule,
     ReviewsModule,
     ReturnsModule,
     TicketsModule,
+    StorefrontModule,
+    PagesModule,
+    AnalyticsModule,
+    ScheduleModule.forRoot(),
+    AuditModule,
+    StaffRolesModule,
+    AdminUsersModule,
   ],
   providers: [
     // ── Global validation pipe ────────────────────────────────────────────────
@@ -122,6 +154,7 @@ import {
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
+    { provide: APP_GUARD, useClass: PermissionsGuard },
 
     // ── Exception filters — last-registered = first-executed ─────────────────
     // HttpExceptionFilter: registered first → outermost catch-all fallback

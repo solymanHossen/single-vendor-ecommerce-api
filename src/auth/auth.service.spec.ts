@@ -1,9 +1,11 @@
 import { Test, type TestingModule } from '@nestjs/testing';
-import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { Role } from '@prisma/client';
 import * as bcrypt from 'bcrypt';
+import { ChangePasswordSchema } from './dto/change-password.dto';
+import { AuditService } from '../audit/audit.service';
 import { AuthService } from './auth.service';
 import { PrismaService } from '../database/prisma.service';
 import { SettingsService } from '../settings/settings.service';
@@ -26,10 +28,13 @@ const mockMailService = {
   sendPasswordResetEmail: jest.fn().mockResolvedValue(undefined),
 };
 
+const mockAuditService = { record: jest.fn() };
+
 const mockPrisma = {
   user: {
     findFirst: jest.fn(),
     findUnique: jest.fn(),
+    findUniqueOrThrow: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
   },
@@ -97,6 +102,7 @@ describe('AuthService', () => {
         { provide: ConfigService, useValue: mockConfigService },
         { provide: SettingsService, useValue: mockSettingsService },
         { provide: MailService, useValue: mockMailService },
+        { provide: AuditService, useValue: mockAuditService },
       ],
     }).compile();
 
@@ -221,6 +227,12 @@ describe('AuthService', () => {
       expect(result.data).not.toHaveProperty('failedLoginAttempts');
       expect(result.data).not.toHaveProperty('lockedUntil');
       expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+      // Clears the lockout counters and stamps the sign-in time.
+      expect(mockPrisma.user.update).toHaveBeenCalledWith({
+        where: { id: baseUser.id },
+        data: { failedLoginAttempts: 0, lockedUntil: null, lastLoginAt: expect.any(Date) },
+        select: { id: true },
+      });
     });
 
     it('should throw UnauthorizedException and perform dummy hash when email not found', async () => {
@@ -246,7 +258,7 @@ describe('AuthService', () => {
       expect(mockPrisma.user.update).toHaveBeenCalledWith({
         where: { id: 1 },
         data: { failedLoginAttempts: { increment: 1 } },
-        select: { failedLoginAttempts: true },
+        select: { failedLoginAttempts: true, email: true },
       });
     });
 
@@ -257,15 +269,20 @@ describe('AuthService', () => {
         failedLoginAttempts: 4, // 5th attempt triggers lock
       });
       mockPrisma.user.update
-        .mockResolvedValueOnce({ failedLoginAttempts: 5 })
+        .mockResolvedValueOnce({ failedLoginAttempts: 5, email: 'john@example.com' })
         .mockResolvedValueOnce({});
 
       await expect(service.login(dto, 'agent')).rejects.toThrow(UnauthorizedException);
 
+      // The transition into the lock is audited once, as a system event.
+      expect(mockAuditService.record).toHaveBeenCalledWith(
+        expect.objectContaining({ actor: null, action: 'auth.account_locked', targetId: 1 }),
+      );
+
       expect(mockPrisma.user.update).toHaveBeenNthCalledWith(1, {
         where: { id: 1 },
         data: { failedLoginAttempts: { increment: 1 } },
-        select: { failedLoginAttempts: true },
+        select: { failedLoginAttempts: true, email: true },
       });
       expect(mockPrisma.user.update).toHaveBeenNthCalledWith(2, {
         where: { id: 1 },
@@ -384,6 +401,66 @@ describe('AuthService', () => {
           data: { revokedAt: expect.any(Date) },
         }),
       );
+    });
+  });
+
+  describe('changePassword()', () => {
+    const dto = { currentPassword: 'OldPass123', newPassword: 'NewPass456' };
+
+    it('re-hashes and stores the new password when the current one matches', async () => {
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValueOnce({ password: '$2b$12$old' });
+
+      const result = await service.changePassword(7, dto);
+
+      expect(bcrypt.compare).toHaveBeenCalledWith('OldPass123', '$2b$12$old');
+      expect(bcrypt.hash).toHaveBeenCalledWith('NewPass456', expect.any(Number));
+      expect(mockPrisma.user.update).toHaveBeenCalledWith({
+        where: { id: 7 },
+        data: { password: '$2b$12$hashedpassword' },
+        select: { id: true, email: true },
+      });
+      expect(result.message).toBe('Password changed successfully');
+    });
+
+    it('refuses a wrong current password with 400, not 401', async () => {
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValueOnce({ password: '$2b$12$old' });
+      (bcrypt.compare as jest.Mock).mockResolvedValueOnce(false);
+
+      await expect(service.changePassword(7, dto)).rejects.toThrow(
+        new BadRequestException('Your current password is incorrect.'),
+      );
+      expect(mockPrisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('explains that Google-only accounts have no password yet', async () => {
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValueOnce({ password: null });
+
+      await expect(service.changePassword(7, dto)).rejects.toBeInstanceOf(BadRequestException);
+      expect(bcrypt.compare).not.toHaveBeenCalled();
+    });
+
+    it('does not revoke existing sessions', async () => {
+      mockPrisma.user.findUniqueOrThrow.mockResolvedValueOnce({ password: '$2b$12$old' });
+
+      await service.changePassword(7, dto);
+
+      expect(mockPrisma.refreshToken.updateMany).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('ChangePasswordSchema', () => {
+    it('applies the shared strength policy and refuses reuse', () => {
+      expect(
+        ChangePasswordSchema.safeParse({ currentPassword: 'x', newPassword: 'weak' }).success,
+      ).toBe(false);
+      expect(
+        ChangePasswordSchema.safeParse({ currentPassword: 'SamePass1', newPassword: 'SamePass1' })
+          .success,
+      ).toBe(false);
+      expect(
+        ChangePasswordSchema.safeParse({ currentPassword: 'OldPass1', newPassword: 'NewPass22' })
+          .success,
+      ).toBe(true);
     });
   });
 

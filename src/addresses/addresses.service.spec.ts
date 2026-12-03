@@ -1,5 +1,6 @@
 import { NotFoundException } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
+import { CreateAddressSchema } from './dto/create-address.dto';
 import { AddressesService } from './addresses.service';
 import { PrismaService } from '../database/prisma.service';
 
@@ -18,6 +19,8 @@ const mockPrisma = {
 const sampleRow = {
   id: 1,
   userId: 10,
+  recipientName: 'Nusrat Jahan',
+  phone: '01712345678',
   addressLine1: '123 Main St',
   addressLine2: null,
   city: 'Springfield',
@@ -81,6 +84,8 @@ describe('AddressesService', () => {
       mockPrisma.address.create.mockResolvedValueOnce(sampleRow);
 
       await service.create(10, {
+        recipientName: 'Nusrat Jahan',
+        phone: '01712345678',
         addressLine1: '123 Main St',
         city: 'Springfield',
         state: 'IL',
@@ -91,6 +96,8 @@ describe('AddressesService', () => {
 
       expect(mockPrisma.address.create).toHaveBeenCalledWith({
         data: {
+          recipientName: 'Nusrat Jahan',
+          phone: '01712345678',
           addressLine1: '123 Main St',
           city: 'Springfield',
           state: 'IL',
@@ -111,6 +118,8 @@ describe('AddressesService', () => {
       ]);
 
       const result = await service.create(10, {
+        recipientName: 'Nusrat Jahan',
+        phone: '01712345678',
         addressLine1: '123 Main St',
         city: 'Springfield',
         state: 'IL',
@@ -160,18 +169,82 @@ describe('AddressesService', () => {
   });
 
   describe('remove()', () => {
-    it('deletes the address when owned by the user', async () => {
-      mockPrisma.address.deleteMany.mockResolvedValueOnce({ count: 1 });
+    const tx = {
+      address: { findFirst: jest.fn(), delete: jest.fn(), update: jest.fn() },
+    };
+    beforeEach(() => {
+      tx.address.findFirst.mockReset();
+      tx.address.delete.mockReset();
+      tx.address.update.mockReset();
+      mockPrisma.$transaction.mockImplementationOnce((run: (client: typeof tx) => unknown) =>
+        run(tx),
+      );
+    });
+
+    it('deletes a non-default address and leaves the default alone', async () => {
+      tx.address.findFirst.mockResolvedValueOnce({ isDefault: false });
 
       await service.remove(10, 1);
 
-      expect(mockPrisma.address.deleteMany).toHaveBeenCalledWith({ where: { id: 1, userId: 10 } });
+      expect(tx.address.findFirst).toHaveBeenCalledWith({
+        where: { id: 1, userId: 10 },
+        select: { isDefault: true },
+      });
+      expect(tx.address.delete).toHaveBeenCalledWith({ where: { id: 1 }, select: { id: true } });
+      expect(tx.address.update).not.toHaveBeenCalled();
+    });
+
+    it('promotes the newest remaining address when the default is deleted', async () => {
+      tx.address.findFirst
+        .mockResolvedValueOnce({ isDefault: true })
+        .mockResolvedValueOnce({ id: 7 });
+
+      await service.remove(10, 1);
+
+      expect(tx.address.findFirst).toHaveBeenLastCalledWith({
+        where: { userId: 10 },
+        orderBy: { createdAt: 'desc' },
+        select: { id: true },
+      });
+      expect(tx.address.update).toHaveBeenCalledWith({
+        where: { id: 7 },
+        data: { isDefault: true },
+        select: { id: true },
+      });
+    });
+
+    it('is fine deleting the last address', async () => {
+      tx.address.findFirst.mockResolvedValueOnce({ isDefault: true }).mockResolvedValueOnce(null);
+
+      await service.remove(10, 1);
+
+      expect(tx.address.update).not.toHaveBeenCalled();
     });
 
     it('throws NotFoundException when not owned by the user', async () => {
-      mockPrisma.address.deleteMany.mockResolvedValueOnce({ count: 0 });
+      tx.address.findFirst.mockResolvedValueOnce(null);
 
       await expect(service.remove(10, 999)).rejects.toThrow(NotFoundException);
+      expect(tx.address.delete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('CreateAddressSchema', () => {
+    const base = {
+      recipientName: 'Nusrat Jahan',
+      addressLine1: 'House 12, Road 5',
+      city: 'Dhaka',
+      state: 'Dhaka Division',
+      postalCode: '1209',
+      country: 'Bangladesh',
+    };
+
+    it.each(['01712345678', '+8801712345678', '8801912345678'])('accepts %s', (phone) => {
+      expect(CreateAddressSchema.safeParse({ ...base, phone }).success).toBe(true);
+    });
+
+    it.each(['1712345678', '01212345678', '0171234567', 'phone'])('rejects %s', (phone) => {
+      expect(CreateAddressSchema.safeParse({ ...base, phone }).success).toBe(false);
     });
   });
 });
