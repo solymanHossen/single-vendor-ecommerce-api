@@ -116,6 +116,31 @@ describe('AuthController', () => {
   });
 
   describe('login()', () => {
+    it.each<[string | undefined, boolean]>([
+      ['https://shop.example.com', true],
+      ['http://203.0.113.10', false],
+      [undefined, true],
+    ])('sets the production cookie security for APP_URL=%s', async (appUrl, secure) => {
+      mockConfigService.get.mockImplementation((key: string) => {
+        if (key === 'NODE_ENV') return 'production';
+        if (key === 'APP_URL') return appUrl;
+        return undefined;
+      });
+      mockAuthService.login.mockResolvedValueOnce({
+        message: 'Login successful', data: mockSafeUser, tokens: mockTokenPair,
+      });
+      const response = buildMockResponse();
+      await controller.login(
+        { email: 'user@example.com', password: 'SecurePass123' },
+        buildMockRequest() as Request,
+        response as unknown as Response,
+      );
+      expect(response.cookie).toHaveBeenCalledWith(
+        'refresh_token', mockTokenPair.refreshToken,
+        expect.objectContaining({ httpOnly: true, secure }),
+      );
+    });
+
     it('should set httpOnly cookie and return accessToken + user (never refreshToken in body)', async () => {
       const dto: LoginDto = { email: 'user@example.com', password: 'SecurePass123' };
       const req = buildMockRequest() as Request;

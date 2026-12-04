@@ -8,7 +8,9 @@ coverage
 storage
 *.log
 npm-debug.log*
-.env
-.env.*.local
+.env*
+backups
+deploy
+nginx
 .DS_Store
 *.tsbuildinfo

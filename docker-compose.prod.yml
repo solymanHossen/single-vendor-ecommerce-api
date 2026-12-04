@@ -1,4 +1,7 @@
-# Production overlay — layer on top of the base stack:
+# Legacy API-only production overlay. Full-stack deployments use ./deploy.sh
+# and deploy/compose.yml instead (including frontend and automatic HTTPS).
+# Layer this legacy file on top of the base stack only when intentionally
+# maintaining the separate API-only Nginx deployment:
 #   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 #
 # Adds: an Nginx edge (TLS termination, gzip, rate limiting, load-balances

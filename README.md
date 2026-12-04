@@ -197,6 +197,23 @@ npm run test:e2e  # end-to-end tests — requires DATABASE_URL/REDIS_URL to poin
 
 ## Docker
 
+For **Mac mini + Tailscale + Cloudflare Tunnel**, start with the
+[Mac mini production guide](deploy/MAC-MINI.md). Domain and token can be added
+later with `./deploy.sh init-tunnel` and `./deploy.sh tunnel-token`.
+
+For a new server running **both the frontend and API**, use the
+[full-stack deployment guide](deploy/README.md):
+
+```bash
+./deploy.sh init http://YOUR_SERVER_IP && ./deploy.sh up
+# After uploading an update:
+./deploy.sh update
+```
+
+This stack includes a production frontend, HTTPS proxy, persistent data,
+versioned migrations, backups and health checks. The commands below describe
+the separate local/API-only Compose setup.
+
 ```bash
 docker compose up --build
 ```

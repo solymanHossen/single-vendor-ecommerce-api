@@ -1,0 +1,42 @@
+{
+	admin off
+	auto_https off
+}
+
+# Browser TLS terminates at Cloudflare; the private container hop is HTTP.
+:80 {
+	encode zstd gzip
+	request_body {
+		max_size 12MB
+	}
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	handle /healthz {
+		respond "ok" 200
+	}
+	@backend path /api/v1 /api/v1/*
+	handle @backend {
+		reverse_proxy api:3002 {
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+		}
+	}
+	handle {
+		reverse_proxy frontend:3001 {
+			flush_interval -1
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+		}
+	}
+	log {
+		output stdout
+		format json
+	}
+}
+
+:8080 {
+	respond /healthz "ok" 200
+}

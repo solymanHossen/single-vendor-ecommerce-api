@@ -1,0 +1,36 @@
+{
+	admin off
+}
+
+{$SITE_ADDRESS} {
+	encode zstd gzip
+	request_body {
+		max_size 12MB
+	}
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	handle /healthz {
+		respond "ok" 200
+	}
+	@backend path /api/v1 /api/v1/*
+	handle @backend {
+		reverse_proxy api:3002
+	}
+	handle {
+		reverse_proxy frontend:3001 {
+			flush_interval -1
+		}
+	}
+	log {
+		output stdout
+		format json
+	}
+}
+
+# Internal probe, independent of public HTTP/HTTPS redirects.
+:8080 {
+	respond /healthz "ok" 200
+}

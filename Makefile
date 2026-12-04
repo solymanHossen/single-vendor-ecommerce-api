@@ -1,7 +1,7 @@
 .PHONY: up down restart logs ps build prod-up prod-down prod-logs backup restore-list restore db-shell redis-shell
 
 COMPOSE = docker compose
-PROD = docker compose -f docker-compose.yml -f docker-compose.prod.yml
+PROD = ./deploy.sh compose
 
 ## Local dev stack (base + override auto-merged)
 up:
@@ -22,9 +22,9 @@ ps:
 build:
 	$(COMPOSE) build
 
-## Production stack (base + prod overlay: nginx, replicas, backups)
+## Full-stack production deployment (initialize deploy/.env first)
 prod-up:
-	$(PROD) up -d --build
+	./deploy.sh up
 
 prod-down:
 	$(PROD) down

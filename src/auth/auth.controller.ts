@@ -255,7 +255,7 @@ export class AuthController {
 
     res.cookie('refresh_token', token, {
       httpOnly: true,
-      secure: isProduction,
+      secure: isProduction && !this.configService.get<string>('APP_URL')?.startsWith('http://'),
       sameSite: 'strict',
       path: '/api/v1/auth/refresh',
       maxAge,

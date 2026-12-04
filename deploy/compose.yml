@@ -1,0 +1,222 @@
+name: ${COMPOSE_PROJECT_NAME:-singlevendor-production}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '3'
+
+x-service: &service
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  logging: *logging
+
+services:
+  postgres:
+    <<: *service
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-app_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run ./deploy.sh init first}
+      POSTGRES_DB: ${POSTGRES_DB:-ecommerce}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command: [postgres, -c, 'max_connections=80', -c, 'shared_buffers=128MB', -c, 'log_min_duration_statement=500']
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks: [data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    mem_limit: ${POSTGRES_MEMORY_LIMIT:-1g}
+    cpus: 1.5
+
+  redis:
+    <<: *service
+    image: redis:8-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Run ./deploy.sh init first}
+    command: [sh, -ec, 'exec redis-server --requirepass "$$REDIS_PASSWORD" --appendonly yes --maxmemory 192mb --maxmemory-policy allkeys-lru']
+    volumes:
+      - redis_data:/data
+    networks: [data]
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli --no-auth-warning ping | grep -q PONG']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    mem_limit: 256m
+    cpus: 0.5
+
+  migrate:
+    image: ${COMPOSE_PROJECT_NAME:-singlevendor-production}-migrate:${RELEASE_TAG:-latest}
+    build:
+      context: ..
+      target: migrate
+    security_opt: [no-new-privileges:true]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-app_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-ecommerce}?schema=public
+    networks: [data]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *logging
+    mem_limit: 512m
+
+  api:
+    <<: *service
+    image: ${COMPOSE_PROJECT_NAME:-singlevendor-production}-api:${RELEASE_TAG:-latest}
+    build:
+      context: ..
+      target: runtime
+    init: true
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: --max-old-space-size=384
+      PORT: '3002'
+      HOST: 0.0.0.0
+      APP_URL: ${PUBLIC_URL:?Set your server URL in deploy/.env}
+      TRUST_PROXY: '1'
+      ALLOWED_ORIGINS: ${PUBLIC_URL}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-app_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-ecommerce}?schema=public
+      DB_SSL: 'false'
+      DB_POOL_MAX: ${DB_POOL_MAX:-10}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Run ./deploy.sh init first}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Run ./deploy.sh init first}
+      JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
+      JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
+      STORAGE_PROVIDER: local
+      LOCAL_STORAGE_DEST: /app/storage
+      MAIL_PROVIDER: ${MAIL_PROVIDER:-console}
+      MAIL_FROM: ${MAIL_FROM:-no-reply@example.com}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_CALLBACK_URL: ${GOOGLE_CALLBACK_URL:-}
+    volumes:
+      - storage_data:/app/storage
+    networks: [data, web]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 30s
+    mem_limit: ${API_MEMORY_LIMIT:-512m}
+    cpus: 1.5
+
+  frontend:
+    <<: *service
+    image: ${COMPOSE_PROJECT_NAME:-singlevendor-production}-frontend:${RELEASE_TAG:-latest}
+    build:
+      context: ${FRONTEND_CONTEXT:-../../single-vendor-ecom-frontend}
+      target: runtime
+      args:
+        NEXT_PUBLIC_API_URL: ${PUBLIC_URL}/api/v1
+    init: true
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: --max-old-space-size=512
+      PORT: '3001'
+      HOSTNAME: 0.0.0.0
+      API_URL: http://api:3002/api/v1
+      NEXTAUTH_URL: ${PUBLIC_URL}
+      NEXTAUTH_URL_INTERNAL: http://frontend:3001
+      AUTH_SECRET: ${AUTH_SECRET:?Run ./deploy.sh init first}
+      NEXTAUTH_SECRET: ${AUTH_SECRET}
+      TRUST_PROXY_HEADERS: 'true'
+    volumes:
+      - frontend_cache:/app/.next/cache
+    networks: [web]
+    depends_on:
+      api:
+        condition: service_healthy
+    stop_grace_period: 30s
+    mem_limit: ${FRONTEND_MEMORY_LIMIT:-768m}
+    cpus: 1.5
+
+  proxy:
+    <<: *service
+    image: caddy:2-alpine
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS:?Run ./deploy.sh init first}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [web]
+    depends_on:
+      frontend:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://127.0.0.1:8080/healthz]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    mem_limit: 128m
+    cpus: 0.5
+
+  backups:
+    <<: *service
+    image: postgres:17-alpine
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-app_user}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: ${POSTGRES_DB:-ecommerce}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    entrypoint: [sh, /scripts/backup.sh]
+    command: [schedule]
+    volumes:
+      - ./backup.sh:/scripts/backup.sh:ro
+      - storage_data:/uploads:ro
+      - backup_data:/backups
+    networks: [data]
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, sh, /scripts/backup.sh, health]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+    mem_limit: 128m
+    cpus: 0.5
+
+networks:
+  data:
+    internal: true
+  web:
+
+volumes:
+  postgres_data:
+  redis_data:
+  storage_data:
+  frontend_cache:
+  caddy_data:
+  caddy_config:
+  backup_data:

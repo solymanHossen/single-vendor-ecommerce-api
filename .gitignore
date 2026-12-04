@@ -67,3 +67,10 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 # Postgres backup dumps produced by the prod overlay's backup sidecar.
 /backups
+/deploy/backups/
+/deploy/.deploy.lock
+/deploy/.deploy.lock.d/
+/deploy/.env
+/deploy/secrets/*
+!/deploy/secrets/.gitkeep
+__pycache__/
