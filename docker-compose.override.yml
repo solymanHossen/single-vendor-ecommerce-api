@@ -29,10 +29,25 @@ services:
     ports:
       - '${REDIS_PORT:-6380}:6379'
 
+  # Linux local setup: reach the published database/cache ports through the
+  # host. This also works when container-to-container bridge traffic is blocked.
+  migrate:
+    networks: !reset []
+    network_mode: host
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-app_user}:${POSTGRES_PASSWORD}@127.0.0.1:${POSTGRES_PORT:-5433}/${POSTGRES_DB:-nestjs_starter_kit}?schema=public
+
   app:
     read_only: false
-    ports:
-      - '${PORT:-3000}:${PORT:-3000}'
+    # Local host compatibility; explicitly approved for this dev setup.
+    security_opt:
+      - no-new-privileges:false
+    networks: !reset []
+    network_mode: host
+    environment:
+      PORT: ${PORT:-3002}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-app_user}:${POSTGRES_PASSWORD}@127.0.0.1:${POSTGRES_PORT:-5433}/${POSTGRES_DB:-nestjs_starter_kit}?schema=public
+      REDIS_URL: redis://:${REDIS_PASSWORD}@127.0.0.1:${REDIS_PORT:-6380}
     deploy:
       resources:
         limits:

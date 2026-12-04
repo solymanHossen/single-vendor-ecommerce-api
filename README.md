@@ -85,9 +85,9 @@ Run the app:
 npm run start:dev
 ```
 
-- API base URL: `http://localhost:3000/api/v1`
-- Swagger docs (non-production only): `http://localhost:3000/api/docs`
-- Health check: `http://localhost:3000/api/v1/health/ready`
+- API base URL (set `PORT=3002` in `.env`): `http://localhost:3002/api/v1`
+- Swagger docs (non-production only): `http://localhost:3002/api/docs`
+- Health check: `http://localhost:3002/api/v1/health/ready`
 
 ### Database migrations
 
@@ -204,6 +204,11 @@ docker compose up --build
 This brings up Postgres, Redis, and the app itself (built from the included
 multi-stage `Dockerfile`), applying the Prisma schema on container start. Copy
 `.env.example` to `.env` first — `docker-compose.yml` reads it via `env_file`.
+
+For local development, set `PORT=3002` and `APP_URL=http://localhost:3002`
+in `.env`. The automatically loaded local override uses Linux host networking
+for the API and schema sync, connecting to PostgreSQL on `127.0.0.1:5433`
+and Redis on `127.0.0.1:6380`. The frontend runs separately on port `3001`.
 
 To run only the infrastructure (Postgres + Redis) and the app on your host with hot
 reload, use `docker compose up -d postgres redis` and `npm run start:dev` as shown
