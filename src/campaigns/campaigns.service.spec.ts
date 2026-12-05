@@ -220,6 +220,6 @@ describe('CampaignsService', () => {
         where: { isActive: true, endsAt: { gt: now } },
       }),
     );
-    expect(result[0].status).toBe('SCHEDULED');
+    expect(result[0]?.status).toBe('SCHEDULED');
   });
 });
