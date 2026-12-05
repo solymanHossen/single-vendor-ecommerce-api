@@ -149,6 +149,14 @@ describe('CampaignPricingService', () => {
     expect([...offers.keys()]).toEqual([50, 51]);
   });
 
+  it('starts exactly at the start and stops exactly at the end, even with cached rules', async () => {
+    const product = [{ id: 50, categoryId: 9 }];
+    expect((await service.offersFor(product, new Date('2026-08-31T23:59:59.999Z'))).size).toBe(0);
+    expect((await service.offersFor(product, new Date('2026-09-01T00:00:00Z'))).has(50)).toBe(true);
+    expect((await service.offersFor(product, new Date('2026-10-01T00:00:00Z'))).size).toBe(0);
+    expect(prisma.campaign.findMany).toHaveBeenCalledTimes(1);
+  });
+
   it('caches rules and reloads after invalidate()', async () => {
     await service.offersFor([{ id: 50, categoryId: 9 }], now);
     await service.offersFor([{ id: 50, categoryId: 9 }], now);

@@ -407,6 +407,17 @@ export class CampaignsService {
 
   // ── Storefront ────────────────────────────────────────────────────────────
 
+  /** Only published live/upcoming campaigns; drafts and expired offers stay private. */
+  async publicOffers(now = new Date()): Promise<PublicCampaignEntity[]> {
+    const rows = await this.prisma.campaign.findMany({
+      where: { isActive: true, endsAt: { gt: now } },
+      select: CAMPAIGN_SELECT,
+      orderBy: [{ startsAt: 'asc' }, { endsAt: 'asc' }, { id: 'asc' }],
+      take: 50,
+    });
+    return rows.map((row) => this.toPublic(row, now));
+  }
+
   /** Published campaigns only; drafts are indistinguishable from missing ones. */
   async findPublic(slug: string, now = new Date()): Promise<PublicCampaignEntity> {
     const row = await this.prisma.campaign.findFirst({
@@ -426,23 +437,28 @@ export class CampaignsService {
 
   /** The featured live campaign (ending soonest) and a few of its best sellers. */
   async featured(now = new Date()): Promise<FeaturedCampaignEntity | null> {
-    const row = await this.prisma.campaign.findFirst({
+    const rows = await this.prisma.campaign.findMany({
       where: { ...this.statusWhere('LIVE', now), isFeatured: true },
       select: CAMPAIGN_SELECT,
       orderBy: [{ endsAt: 'asc' }, { id: 'asc' }],
+      take: 50,
     });
-    if (!row) return null;
-    const includeIds = await this.pricing.productIdsFor(row.id);
-    if (includeIds.length === 0) return null;
-    const page = await this.catalog.listProducts(
-      { page: 1, limit: FEATURED_PRODUCT_COUNT, sort: 'best-selling' },
-      { includeIds },
-    );
-    return new FeaturedCampaignEntity({
-      campaign: this.toPublic(row, now),
-      products: page.items,
-      productCount: page.meta.total,
-    });
+    // An empty or unpublished selection must not hide the next eligible sale.
+    for (const row of rows) {
+      const includeIds = await this.pricing.productIdsFor(row.id);
+      if (includeIds.length === 0) continue;
+      const page = await this.catalog.listProducts(
+        { page: 1, limit: FEATURED_PRODUCT_COUNT, sort: 'best-selling' },
+        { includeIds },
+      );
+      if (page.items.length === 0) continue;
+      return new FeaturedCampaignEntity({
+        campaign: this.toPublic(row, now),
+        products: page.items,
+        productCount: page.meta.total,
+      });
+    }
+    return null;
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────────

@@ -47,6 +47,17 @@ const bodySchema = (schema: z.ZodType) =>
 export class StorefrontCampaignsController {
   constructor(private readonly campaigns: CampaignsService) {}
 
+  @Get()
+  @Public()
+  @ApiOperation({ summary: 'Published live and upcoming campaigns for the offers page' })
+  @ApiResponse({ status: HttpStatus.OK, type: PublicCampaignEntity, isArray: true })
+  async offers(): Promise<{ message: string; data: PublicCampaignEntity[] }> {
+    return {
+      message: 'Offers retrieved successfully',
+      data: await this.campaigns.publicOffers(),
+    };
+  }
+
   @Get('featured')
   @Public()
   @ApiOperation({ summary: 'The featured live campaign with a few of its products (or null)' })

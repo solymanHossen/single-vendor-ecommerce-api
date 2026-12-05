@@ -148,26 +148,78 @@ describe('CampaignsService', () => {
   });
 
   it('features only when the live campaign has products', async () => {
-    prisma.campaign.findFirst.mockResolvedValueOnce({
-      id: 3,
-      name: 'Eid',
-      slug: 'eid',
-      tagline: null,
-      description: null,
+    prisma.campaign.findMany.mockResolvedValueOnce([
+      {
+        id: 3,
+        name: 'Eid',
+        slug: 'eid',
+        tagline: null,
+        description: null,
+        discountType: 'PERCENTAGE',
+        discountValue: new Prisma.Decimal(20),
+        maxDiscountAmount: null,
+        startsAt: new Date(0),
+        endsAt: new Date(Date.now() + 1e7),
+        isActive: true,
+        isFeatured: true,
+        bannerUrl: null,
+        accentColor: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        _count: { products: 1, categories: 0 },
+      },
+    ]);
+    pricing.productIdsFor.mockResolvedValueOnce([]);
+    await expect(service.featured()).resolves.toBeNull();
+  });
+  it('does not let an empty featured campaign hide the next eligible one', async () => {
+    const row = {
+      id: 4,
+      name: 'PC Sale',
+      slug: 'pc-sale',
+      isActive: true,
+      startsAt: new Date('2026-12-01'),
+      endsAt: new Date('2026-12-10'),
       discountType: 'PERCENTAGE',
       discountValue: new Prisma.Decimal(20),
       maxDiscountAmount: null,
-      startsAt: new Date(0),
-      endsAt: new Date(Date.now() + 1e7),
-      isActive: true,
-      isFeatured: true,
-      bannerUrl: null,
-      accentColor: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      _count: { products: 1, categories: 0 },
-    });
-    pricing.productIdsFor.mockResolvedValueOnce([]);
+    };
+    prisma.campaign.findMany.mockResolvedValueOnce([{ ...row, id: 3 }, row]);
+    pricing.productIdsFor.mockResolvedValueOnce([]).mockResolvedValueOnce([8]);
+    catalog.listProducts.mockResolvedValueOnce({ items: [{ id: 8 }], meta: { total: 1 } });
+    const result = await service.featured(new Date('2026-12-05'));
+    expect(result?.campaign.id).toBe(4);
+    expect(result?.products).toEqual([{ id: 8 }]);
+  });
+
+  it('does not feature a campaign when the catalog has no visible products', async () => {
+    prisma.campaign.findMany.mockResolvedValueOnce([{ id: 3 }]);
+    pricing.productIdsFor.mockResolvedValueOnce([8]);
+    catalog.listProducts.mockResolvedValueOnce({ items: [], meta: { total: 0 } });
     await expect(service.featured()).resolves.toBeNull();
+  });
+
+  it('only queries published unexpired offers and calculates upcoming status', async () => {
+    const now = new Date('2026-12-05T00:00:00Z');
+    prisma.campaign.findMany.mockResolvedValueOnce([
+      {
+        id: 3,
+        name: 'Upcoming',
+        slug: 'upcoming',
+        isActive: true,
+        startsAt: new Date('2026-12-06'),
+        endsAt: new Date('2026-12-10'),
+        discountType: 'PERCENTAGE',
+        discountValue: new Prisma.Decimal(20),
+        maxDiscountAmount: null,
+      },
+    ]);
+    const result = await service.publicOffers(now);
+    expect(prisma.campaign.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { isActive: true, endsAt: { gt: now } },
+      }),
+    );
+    expect(result[0].status).toBe('SCHEDULED');
   });
 });
